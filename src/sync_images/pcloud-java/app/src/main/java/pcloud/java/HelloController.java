@@ -1,10 +1,23 @@
 package pcloud.java;
 
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import org.springframework.web.util.HtmlUtils;
+
+import io.swagger.v3.oas.annotations.Parameter;
+
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,13 +57,49 @@ public class HelloController {
         return "Download successful.";
     }
 
+    @GetMapping("/stream_file")
+    public ResponseEntity<StreamingResponseBody> streamFile(
+        @Parameter(description = "pCloud-Pfad des Originals (URL-encoded, nur .jpg/.jpeg)")
+        @RequestParam String path
+    ) throws IOException {
+        InputStream in;
+        try {
+            in = downloadService.openStream(path);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        String decodedPath = URLDecoder.decode(path, StandardCharsets.UTF_8);
+        String fileName = decodedPath.substring(decodedPath.lastIndexOf('/') + 1);
+        StreamingResponseBody body = out -> {
+            try (in) {
+                in.transferTo(out);
+            }
+        };
+        return ResponseEntity.ok()
+            .contentType(MediaType.IMAGE_JPEG)
+            .header(HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.attachment().filename(fileName, StandardCharsets.UTF_8).build().toString())
+            .body(body);
+    }
+
     @GetMapping("/list_files")
     public String listFiles(
+        @Parameter(description = "pCloud-Ordner (URL-encoded); Michi: '/Automatic%20Upload/Samsung%20SM-M356B/', Janine: '/Automatic%20Upload/Xiaomi%2024116RACCG/DCIM/camera/'")
         @RequestParam(defaultValue = "/Automatic%20Upload/Samsung%20SM-M356B/") String path,
+
+        @Parameter(description = "Startdatum (inklusive), Format yyyy-MM-dd", example = "2025-01-01")
         @RequestParam(required = false) LocalDate start_date,
+
+        @Parameter(description = "Enddatum (inklusive), Format yyyy-MM-dd", example = "2026-12-31")
         @RequestParam(required = false) LocalDate end_date,
+
+        @Parameter(description = "fester Pfad, Controller erwartet genau das")
         @RequestParam(defaultValue = "/tmp/images/list_files.csv") String output_path,
+
+        @Parameter(description = "das list_files.csv wird runtergeladen und vom Controller verarbeitet.")
         @RequestParam(required = true, defaultValue = "false") Boolean trigger_download,
+
+        @Parameter(description = "zu Testzwecken kann ein Limit gesetzt werden.")
         @RequestParam(required = false) Integer limit
     ) throws IOException {
         // Call the listFiles method from the ListService class

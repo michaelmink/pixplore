@@ -20,6 +20,7 @@ frontend_container = docker.Container(
         "BASE_PATH=/tmp/images",
         "TEXT2VEC_URL=http://text2vec:8081",
         "CHROMA_HOST=chromadb",
+        "JAVA_API_URL=http://java-api:8080",
         "OTEL_SERVICE_NAME=frontend",
         "OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317",
         "OTEL_LOGS_EXPORTER=none",

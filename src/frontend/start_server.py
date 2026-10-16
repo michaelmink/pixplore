@@ -1,7 +1,10 @@
 # app.py
 import base64
+import io
 import math
 import os
+import re
+from urllib.parse import unquote
 
 import chromadb
 import requests
@@ -18,6 +21,8 @@ THUMBNAIL_PATH = os.path.join(BASE_PATH, "thumbnails")
 TEXT2VEC_URL = os.getenv("TEXT2VEC_URL", "http://localhost:8081")
 CHROMA_HOST = os.getenv("CHROMA_HOST", "")
 CHROMA_URL = os.getenv("CHROMA_URL", "")
+# leer -> kein Original-Download (z.B. Cloud Run ohne java-api)
+JAVA_API_URL = os.getenv("JAVA_API_URL", "")
 
 
 def _get_id_token(audience: str) -> str | None:
@@ -114,6 +119,22 @@ def search_by_text(query: str, n_results: int = 50):
         return None
 
 
+def fetch_original(filepath_orig: str) -> bytes:
+    """Stream the original from pCloud via java-api."""
+    headers = {}
+    token = _get_id_token(JAVA_API_URL)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    resp = requests.get(
+        f"{JAVA_API_URL}/stream_file",
+        params={"path": filepath_orig},
+        headers=headers,
+        timeout=120,
+    )
+    resp.raise_for_status()
+    return resp.content
+
+
 # Beispiel: Labels / Scores (kann aus DB kommen)
 labels_scores = {
     "face_001.jpg": ("Person A", 0.97),
@@ -123,9 +144,18 @@ labels_scores = {
 st.set_page_config(page_title="Pixplore", layout="wide")
 st.title("Pixplore - AI Image Explorer")
 
-if st.sidebar.button("🔄 Daten neu laden"):
+
+def reset_all():
     st.cache_resource.clear()
-    st.rerun()
+    st.session_state.search_results = None
+    st.session_state.search_query = ""
+    st.session_state.filter_year = "Alle"
+    st.session_state.filter_month = "Alle"
+    st.session_state.filter_model = "Alle"
+    st.session_state.page = 0
+
+
+st.sidebar.button("🔄 Daten neu laden", on_click=reset_all)
 
 # -------------------------------
 # Filter & Suche
@@ -153,10 +183,15 @@ with st.sidebar.form(key="search_form"):
     llm_input = st.text_input(
         "Search images (e.g., 'A sunset over mountains')",
         help="Bitte auf Englisch suchen – das Modell versteht nur englische Begriffe.",
+        key="search_query",
     )
-    selected_year = st.selectbox("Jahr", options=["Alle"] + years)
-    selected_month = st.selectbox("Monat", options=["Alle"] + months)
-    selected_model = st.selectbox("Kamera", options=["Alle"] + models)
+    selected_year = st.selectbox("Jahr", options=["Alle"] + years, key="filter_year")
+    selected_month = st.selectbox(
+        "Monat", options=["Alle"] + months, key="filter_month"
+    )
+    selected_model = st.selectbox(
+        "Kamera", options=["Alle"] + models, key="filter_model"
+    )
     search_submitted = st.form_submit_button("🔍 Suchen")
 
 # Persist search results in session state
@@ -239,62 +274,123 @@ st.write(
 )
 
 # -------------------------------
-# Dynamische Spaltenzahl
+# Galerie: Klick auf Thumbnail zeigt Aktionen, "Groß" öffnet ein Overlay
 # -------------------------------
-max_width_per_image = 150
 num_cols = 6
 
-# -------------------------------
-# Vergrößertes Bild anzeigen (wenn ausgewählt)
-# -------------------------------
 if "selected_image" not in st.session_state:
     st.session_state.selected_image = None
 
-if st.session_state.selected_image:
-    filename = st.session_state.selected_image
+
+def toggle_selection(filename):
+    st.session_state.selected_image = (
+        None if st.session_state.selected_image == filename else filename
+    )
+
+
+def clear_selection():
+    st.session_state.selected_image = None
+
+
+@st.dialog("Bild", width="large")
+def show_large(filename):
+    st.image(
+        os.path.join(THUMBNAIL_PATH, filename),
+        caption=thumb_to_original(filename),
+        width="stretch",
+    )
+
+
+def thumb_key(filename):
+    # Streamlit rendert den Key als CSS-Klasse st-key-<key>
+    return "thumb_" + re.sub(r"[^A-Za-z0-9_-]", "_", filename)
+
+
+PREVIEW_SIZE = 400
+
+
+# mtime im Cache-Key, damit ein ersetztes Thumbnail neu verkleinert wird
+@st.cache_data(max_entries=5000, show_spinner=False)
+def preview_b64(path: str, mtime: float) -> str:
+    with Image.open(path) as img:
+        img.thumbnail((PREVIEW_SIZE, PREVIEW_SIZE))
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=80)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+# Thumbnails als klickbare Buttons mit Hintergrundbild
+thumb_css = []
+for filename in page_files:
     path = os.path.join(THUMBNAIL_PATH, filename)
-    original_name = thumb_to_original(filename)
-    meta = image_metadata.get(original_name, {})
+    img_data = preview_b64(path, os.path.getmtime(path))
+    thumb_css.append(
+        f".st-key-{thumb_key(filename)} button {{"
+        f"background-image: url('data:image/jpeg;base64,{img_data}');}}"
+    )
+st.html(
+    "<style>"
+    "[class*='st-key-thumb_'] button {aspect-ratio: 1; padding: 0;"
+    " border: none; border-radius: 4px; background-size: cover;"
+    " background-position: center; margin-bottom: 8px;}"
+    "[class*='st-key-thumb_'] button:hover {opacity: 0.85;}"
+    + "".join(thumb_css)
+    + "</style>"
+)
+selected_css = ""
+if st.session_state.selected_image:
+    # !important + :focus, sonst überschreibt Streamlits Fokus-Style den Rahmen am gerade geklickten Button
+    sel = f".st-key-{thumb_key(st.session_state.selected_image)} button"
+    selected_css = (
+        f"{sel}, {sel}:focus, {sel}:focus-visible, {sel}:active"
+        " {outline: 3px solid #ff4b4b !important; outline-offset: 0 !important;}"
+    )
+# immer rendern, damit der Style-Block beim ersten Markieren nicht neu eingefügt werden muss
+st.html(f"<style>{selected_css}</style>")
 
-    col_img, col_info = st.columns([3, 1])
-    with col_img:
-        st.image(Image.open(path), caption=original_name, use_container_width=True)
-    with col_info:
-        st.subheader("Metadaten")
-        for key, value in meta.items():
-            st.write(f"**{key}:** {value}")
-    if st.button("← Zurück zur Galerie"):
-        st.session_state.selected_image = None
-        st.rerun()
-
-# -------------------------------
-# Galerie mit Klick auf Thumbnail
-# -------------------------------
+open_large = None
 cols = st.columns(num_cols)
 
 for idx, filename in enumerate(page_files):
-    path = os.path.join(THUMBNAIL_PATH, filename)
-    col = cols[idx % num_cols]
-
-    with col:
-        with open(path, "rb") as f:
-            img_data = base64.b64encode(f.read()).decode()
-        st.markdown(
-            f"""<a href="?selected={filename}" target="_self">
-                <img src="data:image/jpeg;base64,{img_data}" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:4px; cursor:pointer; margin-bottom:8px;">
-            </a>""",
-            unsafe_allow_html=True,
+    with cols[idx % num_cols]:
+        st.button(
+            "\u00a0",
+            key=thumb_key(filename),
+            on_click=toggle_selection,
+            args=(filename,),
+            width="stretch",
         )
 
     if (idx + 1) % num_cols == 0:
         cols = st.columns(num_cols)
 
-# Handle click via query param
-params = st.query_params
-if "selected" in params:
-    st.session_state.selected_image = params["selected"]
-    st.query_params.clear()
-    st.rerun()
+# Auswahl: Metadaten und Aktionen in der Sidebar unter der Suche
+selected = st.session_state.selected_image
+if selected:
+    original_name = thumb_to_original(selected)
+    meta = image_metadata.get(original_name, {})
+    filepath_orig = meta.get("filepath_orig")
+    with st.sidebar:
+        st.divider()
+        st.subheader(original_name)
+        if st.button("🔍 Groß anschauen", width="stretch"):
+            open_large = selected
+        st.download_button(
+            "💾 Original speichern",
+            data=lambda: fetch_original(filepath_orig),
+            file_name=unquote(os.path.basename(filepath_orig or original_name)),
+            mime="image/jpeg",
+            on_click="ignore",
+            width="stretch",
+            disabled=not (JAVA_API_URL and filepath_orig),
+        )
+        st.button("✖ Auswahl aufheben", on_click=clear_selection, width="stretch")
+        st.markdown("**Metadaten**")
+        for key, value in meta.items():
+            st.write(f"**{key}:** {value}")
+
+if open_large:
+    show_large(open_large)
 
 # -------------------------------
 # Pagination Buttons

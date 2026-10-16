@@ -46,11 +46,11 @@ curl -s http://localhost:8000/api/v2/tenants/default_tenant/databases/default_da
 ## Architektur
 
 ```
-Client (gRPC) → TagWorker (Port 50051) → Controller → Parquet catalog
+Client (gRPC) → TagWorker (Port 50051) → Controller → Delta-Tabelle
 ```
 
 Der Worker:
 1. Empfängt einen Image-Pfad per gRPC (`ProcessTask`)
 2. Liest EXIF-Daten (Datum, Kameramodell, GPS)
 3. Gibt die extrahierten Metadaten in der gRPC-Response zurück
-4. Der Controller schreibt sie in den Parquet-Batch
+4. Der Controller schreibt sie in die Delta-Tabelle

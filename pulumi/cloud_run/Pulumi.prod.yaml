@@ -6,4 +6,8 @@ config:
   pixplore-cloudrun:admin-email: mink.m@gmx.de
   pixplore-cloudrun:partner-email: janine.mink81@gmail.com
   pixplore-cloudrun:catalog-version: 20260908T195433Z
+  pixplore-cloudrun:pcloud-username:
+    secure: v1:h43+9wkGIyZitpsI:kw6107MU/uICvJsz9SNgkpYnVPpOok/y0zptVCo=
+  pixplore-cloudrun:pcloud-password:
+    secure: v1:Xao4PrVhRRGzGRjc:rPhWbkzi0tY0OlBjqzOoZrF/MCruYZ84IMI=
 encryptionsalt: v1:LlZlEfHL8wY=:v1:O5QpY2OsGPTHDL8y:3QutCrsxr8ZzKzY4TIHti2RkCo0Hmw==

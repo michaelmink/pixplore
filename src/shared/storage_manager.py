@@ -1,4 +1,4 @@
-from pyiceberg.catalog.sql import SqlCatalog
+from deltalake import DeltaTable
 import pyarrow as pa
 import os
 import hashlib
@@ -15,20 +15,11 @@ logging.basicConfig(
 )
 
 
-# Iceberg-Katalog: SQLite-Zeiger lokal, Daten/Metadaten auf GCS
-WATCH_DIR = os.getenv("WATCH_DIR", "/tmp/images")
-ICEBERG_CATALOG_URI = os.getenv(
-    "ICEBERG_CATALOG_URI",
-    f"sqlite:///{os.path.join(WATCH_DIR, 'iceberg_catalog.db')}",
-)
-ICEBERG_WAREHOUSE = os.getenv("ICEBERG_WAREHOUSE", "gs://pixplore-bucket/warehouse")
+DELTA_TABLE_URI = os.getenv("DELTA_TABLE_URI", "gs://pixplore-bucket/tables/images")
 GCS_PROJECT = os.getenv("GCS_PROJECT", "pixplore-503406")
 THUMBNAIL_GCS_PREFIX = os.getenv(
     "THUMBNAIL_GCS_PREFIX", "gs://pixplore-bucket/thumbnails"
 )
-ICEBERG_NAMESPACE = "catalog"
-ICEBERG_TABLE = f"{ICEBERG_NAMESPACE}.images"
-
 # Schema der Katalog-Tabelle
 CATALOG_SCHEMA = pa.schema(
     [
@@ -45,29 +36,16 @@ CATALOG_SCHEMA = pa.schema(
 
 class StorageManager:
     def __init__(self):
-        self._catalog = None
-        self.init_catalog()
+        DeltaTable.create(DELTA_TABLE_URI, schema=CATALOG_SCHEMA, mode="ignore")
 
-    def get_catalog(self):
-        if self._catalog is None:
-            self._catalog = SqlCatalog(
-                "pixplore",
-                **{
-                    "uri": ICEBERG_CATALOG_URI,
-                    "warehouse": ICEBERG_WAREHOUSE,
-                },
-            )
-        return self._catalog
-
-    def init_catalog(self):
-        self._catalog = self.get_catalog()
-        self._catalog.create_namespace_if_not_exists(ICEBERG_NAMESPACE)
-        self._catalog.create_table_if_not_exists(ICEBERG_TABLE, schema=CATALOG_SCHEMA)
+    def _read(self, columns):
+        # jedes Mal neu laden -> immer die neueste Version aus _delta_log
+        # tmp = DeltaTable(DELTA_TABLE_URI).to_pandas()
+        return DeltaTable(DELTA_TABLE_URI).to_pyarrow_table(columns=columns)
 
     def check_consistency(self):
-        """Check the consistency between the local thumbnails and the Iceberg catalog."""
-        table = self.get_catalog().load_table(ICEBERG_TABLE)
-        arrow = table.scan(selected_fields=("image_id", "thumbnail_uri")).to_arrow()
+        """Check the consistency between the GCS thumbnails and the Delta table."""
+        arrow = self._read(["image_id", "thumbnail_uri"])
 
         # go through and check if thumbnail exists
         inconsistencies = []
@@ -91,17 +69,14 @@ class StorageManager:
             logger.info("✅ All catalog entries are consistent with GCS thumbnails.")
 
     def get_catalog_image_ids(self):
-        """Return the set of all image_ids already present in the Iceberg catalog."""
-        table = self.get_catalog().load_table(ICEBERG_TABLE)
-        arrow = table.scan(selected_fields=("image_id",)).to_arrow()
+        """Return the set of all image_ids already present in the Delta table."""
+        arrow = self._read(["image_id"])
         return set(arrow.column("image_id").to_pylist())
 
     def get_catalog_all_rows(self):
-        fields = ["image_id", "metadata", "embedding", "thumbnail_uri"]
-        table = self.get_catalog().load_table(ICEBERG_TABLE)
-        arrow = table.scan(selected_fields=tuple(fields)).to_arrow()
-        rows = arrow.to_pylist()
-        return rows
+        return self._read(
+            ["image_id", "filepath_orig", "metadata", "embedding", "thumbnail_uri"]
+        ).to_pylist()
 
     def write_catalog_batch(self, results):
         """Upload thumbnails to GCS, then upsert catalog rows (upload-before-commit)."""
@@ -135,7 +110,17 @@ class StorageManager:
 
         # Alle Thumbnails liegen jetzt auf GCS -> atomarer Upsert
         arrow_table = pa.Table.from_pylist(rows, schema=CATALOG_SCHEMA)
-        table = self.get_catalog().load_table(ICEBERG_TABLE)
         # Dedup direkt beim Schreiben über content_hash
-        table.upsert(arrow_table, join_cols=["content_hash"])
-        logger.info("📚 %d Bild(er) in den Iceberg-Katalog upserted.", len(rows))
+        (
+            DeltaTable(DELTA_TABLE_URI)
+            .merge(
+                source=arrow_table,
+                predicate="t.content_hash = s.content_hash",
+                source_alias="s",
+                target_alias="t",
+            )
+            .when_matched_update_all()
+            .when_not_matched_insert_all()
+            .execute()
+        )
+        logger.info("📚 %d Bild(er) in die Delta-Tabelle upserted.", len(rows))

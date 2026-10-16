@@ -1,0 +1,7 @@
+*
+!shared/*.py
+!controller/*.py
+!controller/service.proto
+!controller/pyproject.toml
+!controller/uv.lock
+!controller/.python-version

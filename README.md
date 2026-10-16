@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>AI-powered Image Explorer</strong><br>
-  <em>Search your photo library with natural language. Powered by BLIP2 embeddings, gRPC microservices, and a Parquet catalog.</em>
+  <em>Search your photo library with natural language. Powered by BLIP2 embeddings, gRPC microservices, and a Delta Lake catalog on GCS.</em>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 | ☁️ **Cloud Sync** | Pulls images from pCloud via WebDAV (Spring Boot) |
 | 🏷️ **Auto-Tagging** | Extracts EXIF metadata, GPS, dates, faces |
 | 🖼️ **Thumbnails** | Generates optimized previews on ingest |
-| 🧠 **Embeddings** | BLIP2 image+text embeddings stored in Parquet and indexed by ChromaDB |
+| 🧠 **Embeddings** | BLIP2 image+text embeddings stored in a Delta table and indexed by ChromaDB |
 | 🔍 **Semantic Search** | "sunset at the beach" → finds matching photos |
 | 👤 **Face Recognition** | Finetuned model detects family members |
 | 📊 **Observability** | Distributed tracing (Jaeger) + metrics (Prometheus) via OTel |
@@ -55,7 +55,7 @@ graph LR
 
     subgraph Storage
       FS[/tmp/images/]
-      CAT[(Parquet catalog)]
+      CAT[(Delta table on GCS)]
       DB[(ChromaDB :8000)]
     end
 
@@ -77,7 +77,7 @@ graph LR
     WT -->|metadata| CTRL
     WE -->|embeddings| CTRL
     WTH -->|thumbnails| FS
-    CTRL -->|batch commit| CAT
+    CTRL -->|merge| CAT
     CAT -->|startup rebuild| DB
     FE -->|query| DB
     FE -->|embed text| T2V
@@ -94,7 +94,7 @@ pCloud → java-api → /tmp/images/*.jpg → Controller ─┬→ Worker_Tags �
                                                      ├→ Worker_Thumbnails → /thumbnails/
                                                      └→ Worker_Embeddings → gRPC result
 
-Controller → catalog/batch-*.parquet + manifest.json → ChromaDB startup rebuild
+Controller → gs://pixplore-bucket/thumbnails/ + MERGE into gs://pixplore-bucket/tables/images (Delta) → ChromaDB startup rebuild
 
 Frontend → text2vec (BLIP2) → Embedding → ChromaDB Cosine Similarity → Results
 ```
@@ -109,8 +109,8 @@ Frontend → text2vec (BLIP2) → Embedding → ChromaDB Cosine Similarity → R
 | `chromadb` | 8000 | Vector database (metadata + embeddings) |
 | `worker_tags` | 50051 | gRPC — EXIF extraction → controller |
 | `worker_thumbnails` | 50052 | gRPC — thumbnail generation |
-| `worker_embeddings` | — | gRPC — BLIP2 image embeddings → controller |
-| `controller` | — | Image-level pipeline and Parquet batch writer |
+| `worker_embeddings` | 50053-50057 | gRPC — BLIP2 image embeddings → controller (5 replicas) |
+| `controller` | — | Image-level pipeline and Delta table writer (merge on `content_hash`) |
 | `otel-collector` | 4317/4318 | OpenTelemetry Collector (OTLP) |
 | `jaeger` | 16686 | Distributed tracing UI |
 | `prometheus` | 9090 | Metrics scraping & queries |

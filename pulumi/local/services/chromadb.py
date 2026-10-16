@@ -22,8 +22,8 @@ chromadb_container = docker.Container(
     image=chromadb_image.image_name,
     ports=[docker.ContainerPortArgs(internal=8000, external=8000)],
     envs=[
-        "CATALOG_MODE=iceberg",
-        "ICEBERG_WAREHOUSE=gs://pixplore-bucket/warehouse",
+        "CATALOG_MODE=delta",
+        "DELTA_TABLE_URI=gs://pixplore-bucket/tables/images",
         "GCS_PROJECT=pixplore-503406",
         "THUMBNAIL_PATH=/data/thumbnails",
         "GOOGLE_APPLICATION_CREDENTIALS=/gcp/adc.json",

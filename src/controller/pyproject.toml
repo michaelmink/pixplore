@@ -13,5 +13,5 @@ dependencies = [
     "opentelemetry-exporter-otlp",
     "gcsfs",
     "pandas",
-    "pyiceberg[gcsfs,sql-sqlite]"
+    "deltalake"
 ]

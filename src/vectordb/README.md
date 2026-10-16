@@ -27,13 +27,9 @@ print(col.peek(5))
 
 ## Deployment
 
-Parquet-Batches in `catalog/` sind die persistente Quelle. ChromaDB läuft als eigener Service und baut beim Start einen lokalen Index unter `/tmp/chroma` daraus auf.
+Die Delta-Tabelle `gs://pixplore-bucket/tables/images` (`DELTA_TABLE_URI`) ist die persistente Quelle. ChromaDB läuft als eigener Service und baut beim Start (`initialize.py`) einen lokalen Index unter `/tmp/chroma` daraus auf. Gelesen wird immer die neueste Tabellenversion aus `_delta_log/`; ein separater Catalog ist nicht nötig.
 
-```bash
-gsutil -m rsync -r /tmp/images/catalog gs://pixplore-bucket/catalog
-```
-
-Worker schreiben nicht direkt nach ChromaDB. Der Controller erzeugt Parquet, ChromaDB importiert es beim Start.
+Worker schreiben nicht direkt nach ChromaDB. Der Controller schreibt per `merge` in die Delta-Tabelle, ChromaDB importiert sie beim Start.
 
 ## Dockerfile
 

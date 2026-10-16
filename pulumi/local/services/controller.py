@@ -17,7 +17,7 @@ controller_image = docker.Image(
     skip_push=True,
 )
 
-# Lokale ADC des Users in den Container reichen, damit pyiceberg/gcsfs auf GCS zugreifen kann
+# Lokale ADC des Users in den Container reichen, damit deltalake/gcsfs auf GCS zugreifen kann
 adc_path = os.path.expanduser("~/.config/gcloud/application_default_credentials.json")
 
 controller_container = docker.Container(

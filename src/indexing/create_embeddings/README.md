@@ -34,22 +34,24 @@ Der Server läuft auf Port 50053 und liefert das Embedding über gRPC.
 Im Docker Compose mit mehreren Replicas betreiben:
 
 ```yaml
-embedding-worker:
+worker_embeddings:
   build: ./src/indexing/create_embeddings
   deploy:
     replicas: 5
+  ports:
+    - "50053-50057:50053"
 ```
 
-Der Controller nutzt `dns:///embedding-worker:50053` mit gRPC client-side round-robin Load Balancing.
+Der Controller nutzt im Compose-Netz `dns:///worker_embeddings:50053`. Da pro Request ein neuer Kanal geöffnet wird, verteilen sich die Requests über die DNS-Auflösung auf die Replicas (kein explizites round-robin). Von außerhalb (z.B. Controller im Debugger) ist über `localhost:50053` nur eine Replica erreichbar.
 
 ## Architektur
 
 ```
-Controller (gRPC, round-robin) → N × EmbeddingWorker (Port 50053) → Controller-Parquet-Batch
+Controller (gRPC) → N × EmbeddingWorker (Port 50053) → Controller → Delta-Tabelle
 ```
 
 Der Worker:
 1. Empfängt einen Image-Pfad per gRPC (`ProcessTask`)
 2. Generiert ein 256-dimensionales BLIP2-Embedding (ViT-G + Q-Former)
 3. Gibt das Embedding an den Controller zurück
-4. Der Controller schreibt das vollständige Bildresultat in einen Parquet-Batch
+4. Der Controller schreibt das vollständige Bildresultat in die Delta-Tabelle

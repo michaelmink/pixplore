@@ -58,10 +58,7 @@ public class DownloadService {
         if (!targetFile.startsWith(targetDir)) {
             throw new IOException("Resolved path escapes target directory: " + targetFile);
         }
-        String encodedPath = Arrays.stream(decodedPath.split("/", -1))
-            .map(segment -> URLEncoder.encode(segment, StandardCharsets.UTF_8)
-                .replace("+", "%20"))
-            .collect(Collectors.joining("/"));
+        String encodedPath = encodePath(decodedPath);
 
         // Datei herunterladen und lokal speichern
         try (InputStream in = sardine.get("https://ewebdav.pcloud.com" + encodedPath)) {
@@ -69,6 +66,24 @@ public class DownloadService {
         }
 
         System.out.println("Downloaded: " + targetFile.toAbsolutePath());
+    }
+
+    // Caller must close the stream
+    public InputStream openStream(String path) throws IOException {
+        String decodedPath = URLDecoder.decode(path, StandardCharsets.UTF_8);
+        String lower = decodedPath.toLowerCase();
+        if (decodedPath.contains("..") || !(lower.endsWith(".jpg") || lower.endsWith(".jpeg"))) {
+            throw new IllegalArgumentException("Only .jpg/.jpeg files without '..' are allowed: " + decodedPath);
+        }
+        Sardine sardine = SardineFactory.begin(username, password);
+        return sardine.get("https://ewebdav.pcloud.com" + encodePath(decodedPath));
+    }
+
+    private static String encodePath(String decodedPath) {
+        return Arrays.stream(decodedPath.split("/", -1))
+            .map(segment -> URLEncoder.encode(segment, StandardCharsets.UTF_8)
+                .replace("+", "%20"))
+            .collect(Collectors.joining("/"));
     }
 
 }

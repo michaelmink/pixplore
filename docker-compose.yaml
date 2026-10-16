@@ -27,6 +27,7 @@ services:
       - BASE_PATH=/tmp/images
       - TEXT2VEC_URL=http://text2vec:8081
       - CHROMA_HOST=chromadb
+      - JAVA_API_URL=http://java-api:8080
       - OTEL_SERVICE_NAME=frontend
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
       - OTEL_LOGS_EXPORTER=none
@@ -43,9 +44,8 @@ services:
       - "8000:8000"
     environment:
       - LOCAL_LIMIT=100
-      - CATALOG_MODE=iceberg
-      - WATCH_DIR=/data
-      - ICEBERG_WAREHOUSE=gs://pixplore-bucket/warehouse
+      - CATALOG_MODE=delta
+      - DELTA_TABLE_URI=gs://pixplore-bucket/tables/images
       - GCS_PROJECT=pixplore-503406
       - THUMBNAIL_PATH=/data/thumbnails
       - GOOGLE_APPLICATION_CREDENTIALS=/gcp/adc.json
@@ -90,8 +90,8 @@ services:
     build: ./src/indexing/create_embeddings
     deploy:
       replicas: 5
-    expose:
-      - "50053"
+    ports:
+      - "50053-50057:50053"
     environment:
       - OTEL_SERVICE_NAME=worker_embeddings
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
@@ -102,7 +102,9 @@ services:
       - otel-collector
 
   controller:
-    build: ./src/controller
+    build:
+      context: ./src
+      dockerfile: controller/Dockerfile
     user: "0:0"
     volumes:
       - /tmp/images:/tmp/images

@@ -153,22 +153,9 @@ Alle Container hängen am Docker-Network `pixplore`. Dadurch können sie sich ge
 
 ## Verarbeitungskatalog
 
-Die Worker schreiben nicht direkt in ChromaDB. Der Controller sammelt die drei gRPC-Ergebnisse pro Bild und schreibt nach einem CSV-Lauf einen unveränderlichen Parquet-Batch:
+Die Worker schreiben nicht direkt in ChromaDB. Der Controller sammelt die drei gRPC-Ergebnisse pro Bild, lädt das Thumbnail nach `gs://pixplore-bucket/thumbnails/` und schreibt die Zeilen per `merge` (Dedup über `content_hash`) in die Delta-Tabelle `gs://pixplore-bucket/tables/images`.
 
-```text
-/tmp/images/catalog/
-├── batch-<timestamp>.parquet
-└── manifest.json
-```
-
-Die Parquet-Zeilen enthalten Bild-ID, Content-Hash, Metadaten, Embedding und Thumbnail-Pfad. Bereits katalogisierte Bild-IDs werden beim nächsten Lauf übersprungen. ChromaDB bleibt lokal der Suchindex; der persistente Katalog liegt in den Parquet-Batches.
-
-Für Cloud Run müssen neben den Parquet-Batches auch die erzeugten Dateien synchronisiert werden:
-
-```bash
-gsutil -m rsync -r /tmp/images/catalog gs://pixplore-bucket/catalog
-gsutil -m rsync -r /tmp/images/thumbnails gs://pixplore-bucket/thumbnails
-```
+Die Zeilen enthalten Bild-ID, Content-Hash, Metadaten, Embedding und Thumbnail-URI. Bereits katalogisierte Bild-IDs werden beim nächsten Lauf übersprungen. ChromaDB ist nur der Suchindex und wird beim Start aus der Delta-Tabelle neu aufgebaut. Ein manueller Sync nach GCS ist nicht nötig.
 
 ## Encryption
 

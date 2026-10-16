@@ -1,4 +1,4 @@
-"""Pixplore Cloud Run Deployment — frontend, text2vec, chromadb."""
+"""Pixplore Cloud Run Deployment — frontend, text2vec, chromadb, java-api."""
 
 import pulumi
 import pulumi_gcp as gcp
@@ -14,6 +14,9 @@ BUCKET_NAME = config.require("bucket-name")
 CATALOG_VERSION = config.get("catalog-version") or "initial"
 ADMIN_EMAIL = config.require("admin-email")
 PARTNER_EMAIL = config.require("partner-email")
+# Verschlüsselt in Pulumi.prod.yaml: pulumi config set --secret pcloud-username/pcloud-password
+PCLOUD_USERNAME = config.require_secret("pcloud-username")
+PCLOUD_PASSWORD = config.require_secret("pcloud-password")
 
 REGISTRY = f"{REGISTRY_REGION}-docker.pkg.dev/{PROJECT}/pixplore-registry"
 
@@ -53,6 +56,14 @@ chromadb_image = docker_build.Image(
     registries=[docker_registry],
 )
 
+java_api_image = docker_build.Image(
+    "java-api-image",
+    context=docker_build.BuildContextArgs(location="../../src/sync_images/pcloud-java"),
+    tags=[f"{REGISTRY}/java-api:latest"],
+    push=True,
+    registries=[docker_registry],
+)
+
 # ---------------------------------------------------------------------------
 # Service Accounts — one per service for least-privilege IAM
 # ---------------------------------------------------------------------------
@@ -73,6 +84,47 @@ text2vec_sa = gcp.serviceaccount.Account(
     account_id="pixplore-text2vec",
     display_name="Pixplore Text2Vec (Cloud Run)",
 )
+
+java_api_sa = gcp.serviceaccount.Account(
+    "java-api-sa",
+    account_id="pixplore-java-api",
+    display_name="Pixplore Java API / pCloud (Cloud Run)",
+)
+
+# ---------------------------------------------------------------------------
+# Secret Manager — pCloud credentials, readable only by the java-api SA
+# ---------------------------------------------------------------------------
+secretmanager_api = gcp.projects.Service(
+    "secretmanager-api",
+    service="secretmanager.googleapis.com",
+    disable_on_destroy=False,
+)
+
+pcloud_secrets = {}
+for env_name, secret_id, value in [
+    ("PCLOUD_USERNAME", "pcloud-username", PCLOUD_USERNAME),
+    ("PCLOUD_PASSWORD", "pcloud-password", PCLOUD_PASSWORD),
+]:
+    secret = gcp.secretmanager.Secret(
+        f"{secret_id}-secret",
+        secret_id=secret_id,
+        replication=gcp.secretmanager.SecretReplicationArgs(
+            auto=gcp.secretmanager.SecretReplicationAutoArgs()
+        ),
+        opts=pulumi.ResourceOptions(depends_on=[secretmanager_api]),
+    )
+    version = gcp.secretmanager.SecretVersion(
+        f"{secret_id}-version",
+        secret=secret.id,
+        secret_data=value,
+    )
+    accessor = gcp.secretmanager.SecretIamMember(
+        f"{secret_id}-accessor",
+        secret_id=secret.secret_id,
+        role="roles/secretmanager.secretAccessor",
+        member=java_api_sa.email.apply(lambda e: f"serviceAccount:{e}"),
+    )
+    pcloud_secrets[env_name] = (secret, [version, accessor])
 
 # ChromaDB reads catalog batches from GCS during startup
 gcp.storage.BucketIAMMember(
@@ -117,11 +169,11 @@ chromadb_service = gcp.cloudrunv2.Service(
                 envs=[
                     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                         name="CATALOG_MODE",
-                        value="iceberg",
+                        value="delta",
                     ),
                     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
-                        name="ICEBERG_WAREHOUSE",
-                        value=f"gs://{BUCKET_NAME}/warehouse",
+                        name="DELTA_TABLE_URI",
+                        value=f"gs://{BUCKET_NAME}/tables/images",
                     ),
                     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                         name="GCS_PROJECT",
@@ -191,6 +243,68 @@ text2vec_service = gcp.cloudrunv2.Service(
 )
 
 # ---------------------------------------------------------------------------
+# java-api — Cloud Run Service (streamt Originale aus pCloud, nur für Frontend)
+# ---------------------------------------------------------------------------
+java_api_service = gcp.cloudrunv2.Service(
+    "java-api-service",
+    name="java-api",
+    location=REGION,
+    deletion_protection=False,
+    ingress="INGRESS_TRAFFIC_ALL",
+    template=gcp.cloudrunv2.ServiceTemplateArgs(
+        service_account=java_api_sa.email,
+        scaling=gcp.cloudrunv2.ServiceTemplateScalingArgs(
+            min_instance_count=0,
+            max_instance_count=1,
+        ),
+        containers=[
+            gcp.cloudrunv2.ServiceTemplateContainerArgs(
+                image=java_api_image.ref,
+                ports=gcp.cloudrunv2.ServiceTemplateContainerPortsArgs(
+                    container_port=8080,
+                ),
+                resources=gcp.cloudrunv2.ServiceTemplateContainerResourcesArgs(
+                    limits={"memory": "1Gi", "cpu": "1"},
+                ),
+                envs=[
+                    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
+                        name=env_name,
+                        value_source=gcp.cloudrunv2.ServiceTemplateContainerEnvValueSourceArgs(
+                            secret_key_ref=gcp.cloudrunv2.ServiceTemplateContainerEnvValueSourceSecretKeyRefArgs(
+                                secret=secret.secret_id,
+                                version="latest",
+                            )
+                        ),
+                    )
+                    for env_name, (secret, _) in pcloud_secrets.items()
+                ]
+                # kein OTel-Collector in Cloud Run
+                + [
+                    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name=n, value="none")
+                    for n in (
+                        "OTEL_TRACES_EXPORTER",
+                        "OTEL_METRICS_EXPORTER",
+                        "OTEL_LOGS_EXPORTER",
+                    )
+                ],
+                startup_probe=gcp.cloudrunv2.ServiceTemplateContainerStartupProbeArgs(
+                    http_get=gcp.cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs(
+                        path="/health",
+                        port=8080,
+                    ),
+                    failure_threshold=30,
+                    period_seconds=5,
+                    timeout_seconds=3,
+                ),
+            )
+        ],
+    ),
+    opts=pulumi.ResourceOptions(
+        depends_on=[dep for _, deps in pcloud_secrets.values() for dep in deps]
+    ),
+)
+
+# ---------------------------------------------------------------------------
 # Frontend — Cloud Run Service (GCS FUSE for thumbnails, HttpClient for ChromaDB)
 # ---------------------------------------------------------------------------
 frontend_service = gcp.cloudrunv2.Service(
@@ -226,6 +340,10 @@ frontend_service = gcp.cloudrunv2.Service(
                     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                         name="CHROMA_URL",
                         value=chromadb_service.uri,
+                    ),
+                    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
+                        name="JAVA_API_URL",
+                        value=java_api_service.uri,
                     ),
                 ],
                 volume_mounts=[
@@ -270,6 +388,15 @@ gcp.cloudrunv2.ServiceIamMember(
     member=frontend_sa.email.apply(lambda e: f"serviceAccount:{e}"),
 )
 
+# Only frontend can invoke java-api (has pCloud access)
+gcp.cloudrunv2.ServiceIamMember(
+    "java-api-invoker-frontend",
+    location=REGION,
+    name=java_api_service.name,
+    role="roles/run.invoker",
+    member=frontend_sa.email.apply(lambda e: f"serviceAccount:{e}"),
+)
+
 # Allow the configured user to access ChromaDB from a laptop
 gcp.cloudrunv2.ServiceIamMember(
     "chromadb-invoker-admin",
@@ -294,3 +421,4 @@ gcp.cloudrunv2.ServiceIamMember(
 pulumi.export("frontend_url", frontend_service.uri)
 pulumi.export("chromadb_url", chromadb_service.uri)
 pulumi.export("text2vec_url", text2vec_service.uri)
+pulumi.export("java_api_url", java_api_service.uri)
