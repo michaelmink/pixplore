@@ -4,6 +4,7 @@ import io
 import math
 import os
 import re
+import threading
 from urllib.parse import unquote
 
 import chromadb
@@ -39,6 +40,23 @@ def _get_id_token(audience: str) -> str | None:
     except Exception:
         pass
     return None
+
+
+def _warm_up_text2vec():
+    """Ping text2vec so a scaled-to-zero instance starts before the first search."""
+    try:
+        headers = {}
+        token = _get_id_token(TEXT2VEC_URL)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        requests.get(f"{TEXT2VEC_URL}/health", headers=headers, timeout=300)
+    except Exception:
+        pass
+
+
+if not st.session_state.get("text2vec_warmup_started"):
+    st.session_state.text2vec_warmup_started = True
+    threading.Thread(target=_warm_up_text2vec, daemon=True).start()
 
 
 def _get_chroma_client():

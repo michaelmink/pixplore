@@ -183,6 +183,11 @@ chromadb_service = gcp.cloudrunv2.Service(
                         name="MATERIALIZE_THUMBNAILS",
                         value="false",
                     ),
+                    # Changing catalog-version forces a new revision that rebuilds the index.
+                    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
+                        name="CATALOG_VERSION",
+                        value=CATALOG_VERSION,
+                    ),
                 ],
                 volume_mounts=[
                     gcp.cloudrunv2.ServiceTemplateContainerVolumeMountArgs(

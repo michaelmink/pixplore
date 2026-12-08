@@ -5,7 +5,7 @@ config:
   pixplore-cloudrun:bucket-name: pixplore-bucket
   pixplore-cloudrun:admin-email: mink.m@gmx.de
   pixplore-cloudrun:partner-email: janine.mink81@gmail.com
-  pixplore-cloudrun:catalog-version: 20260908T195433Z
+  pixplore-cloudrun:catalog-version: 20261206T221124Z
   pixplore-cloudrun:pcloud-username:
     secure: v1:h43+9wkGIyZitpsI:kw6107MU/uICvJsz9SNgkpYnVPpOok/y0zptVCo=
   pixplore-cloudrun:pcloud-password:
